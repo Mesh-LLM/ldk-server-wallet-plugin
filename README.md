@@ -107,3 +107,7 @@ wallet.
 It has not yet been run against a live LDK Server on regtest. `ldk-server`
 itself warns that its API is not yet stable; the pinned revision is recorded in
 `Cargo.toml`.
+
+The same guidance is published as a browsable site in
+[docs-site](docs-site/): run `npm run dev` in that directory to browse it
+locally and `npm run build` to produce the static output.

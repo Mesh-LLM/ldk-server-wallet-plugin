@@ -1,0 +1,78 @@
+---
+title: Configuration
+description: Every plugin argument, its default, and the rules the parser enforces.
+---
+
+# Configuration
+
+All configuration is the `args` list of the plugin's `[[plugin]]` stanza in
+mesh-llm's `config.toml`. The values are parsed by clap and validated when the
+wallet opens; there are no environment variables and no config file of the
+plugin's own. A complete example, including selecting the wallet, ships as
+[`config.toml`](https://github.com/Mesh-LLM/ldk-server-wallet-plugin/blob/main/config.toml)
+in the repository:
+
+```toml
+version = 1
+
+[[plugin]]
+name = "ldk-server-wallet"
+args = [
+  "--server", "127.0.0.1:3536",
+  "--cert-file", "/home/me/.ldk-server/tls.crt",
+  "--macaroon-file", "/home/me/.mesh-llm/ldk-server.macaroon",
+]
+
+[payments]
+wallet = "ldk-server-wallet"
+```
+
+## Exact options and defaults
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `--server <HOST:PORT>` | required | The server's gRPC address, without a scheme |
+| `--cert-file <PATH>` | required | Absolute path to the server's TLS certificate (`<ldk-server storage dir>/tls.crt`) |
+| `--macaroon-file <PATH>` | required | Absolute path to a file holding a hex macaroon |
+| `--request-timeout-secs <SECS>` | 30 | How long to wait for a server response |
+| `--pay-timeout-secs <SECS>` | 120 | How long to wait for a payment request before treating it as uncertain |
+| `--backstop-poll-secs <SECS>` | 30 | Time between payment lookups while the event stream is connected |
+
+Parser rules enforced before anything is contacted:
+
+- `--server` must be non-empty and must not contain `://` — it is a
+  `host:port` pair, not a URL.
+- `--cert-file` and `--macaroon-file` must be **absolute** paths.
+- All three timeout values must be at least `1`.
+- A fourth poll interval — the one used while the event stream is down — is
+  fixed at 2 seconds and is not configurable.
+
+## The macaroon
+
+Mint a macaroon limited to what the wallet uses: node info, channel listing,
+BOLT11 receive and send, payment reads, and event reads. Keep the file at
+mode `0600`. The macaroon authorizes spending, so it is never accepted
+inline, logged, or included in an error — errors name the file, not its
+contents. Because macaroons are bound to the request time, the mesh-llm and
+LDK Server hosts' clocks must agree within a minute.
+
+## The wallet directory
+
+The host supplies the wallet directory:
+`<config dir>/payments/wallets/ldk-server-wallet/`. The plugin keeps its
+`issued-invoices.json` index there, sets the directory to mode `0700` on
+Unix, and records an invoice durably **before** the invoice is handed to the
+host, so a restart cannot forget an issued invoice. A corrupt index file is
+an open error, not a silently reset wallet. See
+[how it works](/architecture/) for what the index holds.
+
+## What commonly goes wrong at open
+
+- A scheme in `--server` (`https://…`) is rejected: pass `host:port` only.
+- Relative paths for the certificate or macaroon are rejected; make them
+  absolute.
+- An empty macaroon file is rejected.
+- A missing file or a macaroon the node refuses surfaces when the wallet
+  opens, with the offending file or call named in the error.
+- Any change — including `[payments] wallet = …` — takes effect only when
+  mesh-llm restarts.

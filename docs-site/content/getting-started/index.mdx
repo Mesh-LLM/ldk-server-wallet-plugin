@@ -1,0 +1,92 @@
+---
+title: Build and install
+description: Package the wallet, install it into mesh-llm, and select it as your wallet.
+---
+
+# Build and install
+
+This page takes you from a clean checkout to a mesh-llm host using the
+`ldk-server-wallet` wallet. There is no published release yet, so today the
+path is: build a native archive, install it with mesh's installer, and select
+the wallet in `config.toml`.
+
+## Prerequisites
+
+- A mesh-llm build **with payments enabled**.
+- A running LDK Server node, and its TLS certificate from the node's storage
+  directory (`<ldk-server storage dir>/tls.crt`).
+- A macaroon minted with only the permissions this wallet uses: node info,
+  channel listing, BOLT11 receive and send, payment reads, and event reads.
+  Keep the macaroon file at mode `0600`; it authorizes spending, so it is
+  never accepted inline, logged, or included in error messages.
+- The mesh-llm and LDK Server hosts' clocks must agree within a minute:
+  macaroons are bound to the request time.
+
+For building, you need Rust, Python 3, and `just` — the exact toolchain
+versions are in [releasing](/releasing/).
+
+## Build and package
+
+```sh
+just package
+```
+
+This builds in release mode and runs `scripts/package.py`, which packs the
+native host platform only into
+`dist/ldk-server-wallet-v<version>-<target>.tar.gz`. The release workflow
+builds the other five platforms; see [releasing](/releasing/). Consumers of
+the archives need no Rust compiler.
+
+## Install into mesh-llm
+
+Install the archive you just built:
+
+```sh
+mesh-llm plugins install --name ldk-server-wallet --version 0.1.0 \
+  --archive dist/ldk-server-wallet-v0.1.0-<target>.tar.gz
+```
+
+Once a release is published, the short form documented in the README becomes
+available:
+
+```sh
+mesh-llm plugins install Mesh-LLM/ldk-server-wallet
+```
+
+If another wallet plugin is also installed, choose this one in mesh-llm's
+`config.toml` with `[payments] wallet = "ldk-server-wallet"`. Configuration
+changes take effect when mesh-llm restarts.
+
+## Point the plugin at the node
+
+The plugin takes its configuration as the `args` of its `[[plugin]]` stanza:
+
+```toml
+[[plugin]]
+name = "ldk-server-wallet"
+args = [
+  "--server", "127.0.0.1:3536",
+  "--cert-file", "/home/me/.ldk-server/tls.crt",
+  "--macaroon-file", "/home/me/.mesh-llm/ldk-server.macaroon",
+]
+```
+
+`--server` is the node's gRPC address as `host:port` **without a scheme**;
+both file arguments must be absolute paths. Every option and default is
+tabulated on the [configuration](/configuration/) page.
+
+## What you should see
+
+On the next mesh-llm start the host launches the executable, the plugin
+declares the `wallet.v1` capability, and opening the wallet calls the node's
+`get_node_info`: the wallet identity takes the node id and the network the
+node reports. If opening fails — a wrong address, an unreadable certificate,
+a missing or refused macaroon — the error names the file or the call that
+failed, never the file contents.
+
+Two launch behaviors are tested and deliberate: running the binary outside a
+host fails immediately with "Launch this executable through mesh-llm plugins,
+not directly", and missing `--server` fails before contacting anything. The
+installed-process test installs the real archive through mesh's installer and
+completes the plugin handshake without opening a wallet, so a correct install
+needs no live node to verify.

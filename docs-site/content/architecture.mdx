@@ -1,0 +1,99 @@
+---
+title: How it works
+description: The plugin's internal structure — API boundary, failure kinds, invoice index, and event feed.
+---
+
+# How it works
+
+The wallet is one Rust crate, `mesh-wallet-ldk-server`, published as the
+`ldk-server-wallet` binary. It serves exactly the `wallet.v1` capability —
+its manifest is tested to declare nothing else — and claims the
+`amountless_invoices` feature, which LDK supports. When the host opens the
+wallet, the plugin calls the node's `get_node_info`, uses the node id as the
+wallet id, and reports the network the node names.
+
+## Source layout
+
+| Path | Purpose |
+| --- | --- |
+| `plugin.toml` | Plugin manifest: name `ldk-server-wallet`, version. |
+| `src/main.rs` | Thin launcher: reads `MESH_LLM_PLUGIN_NAME` and hands off to `run_plugin`. |
+| `src/lib.rs` | `WalletBackend` implementation and the plugin runtime loop. |
+| `src/args.rs` | Stanza `args` parsing, validation, and the timing defaults. |
+| `src/api.rs` | The `NodeApi` trait (the slice of LDK Server used) and its gRPC implementation. |
+| `src/provider.rs` | `WalletProvider` over LDK Server: the money-moving rules. |
+| `src/index.rs` | The durable `issued-invoices.json` index. |
+| `src/events.rs` | The best-effort event feed that wakes settlement waits. |
+| `src/provider_tests.rs` | Provider tests against a scripted node. |
+| `tests/launch.rs`, `tests/installed_process.rs` | Launch guards and a real installer handshake. |
+
+## The API boundary
+
+`src/api.rs` narrows LDK Server to the calls this wallet makes — node info,
+sendable amount, channel listing, BOLT11 receive and send, payment lookups,
+and the event stream — behind the `NodeApi` trait so the provider's rules can
+be tested without a node. Every server error is mapped to one of four kinds
+that answer the only question that matters, *could money have moved?*:
+
+| Kind | Meaning |
+| --- | --- |
+| `InvalidRequest` | The server rejected the request as malformed. Nothing was attempted. |
+| `Auth` | The macaroon was refused or lacks the permission. Nothing was attempted. |
+| `Lightning` | LDK refused the operation before acting: no route, duplicate payment, insufficient funds. |
+| `Uncertain` | The server failed after accepting the request, or the transport broke or timed out. The operation may have happened. |
+
+## Money-moving rules
+
+- **Fees.** Every payment passes the host's fee headroom to LDK as
+  `max_total_routing_fee_msat`. LDK enforces the cap across all retries, so a
+  route that would exceed it is refused before anything is sent.
+- **Idempotency.** An outgoing payment is looked up by hash before sending,
+  and a duplicate-payment refusal is resolved by looking the payment up again.
+- **Not submitted vs uncertain.** `InvalidRequest`, `Auth`, and `Lightning`
+  failures happen before any HTLC is sent and are reported as not submitted.
+  `Uncertain` outcomes — server errors, timeouts past
+  `--pay-timeout-secs` (default 120 s), transport failures — are reconciled
+  by payment hash. The plugin never blindly retries a send.
+- **Arrival.** The node records an incoming payment as pending once its HTLCs
+  are irrevocably committed and it is claiming them; the plugin reports that
+  as `claiming`.
+- **Network.** Neither the plugin nor LDK Server checks an invoice's network.
+  An invoice for another network is routed to its payee key like any other,
+  which normally fails for want of a route.
+- **Transactions.** The node keeps no creation times, so issued invoices take
+  their `created_at` from the index; balance is the node's sendable amount;
+  listing never pages through more than 20 pages of payments; outgoing
+  invoices always carry the description `mesh-llm`.
+
+## The invoice index
+
+LDK Server keeps no record of an invoice until money arrives, and then keys
+the payment by an HTLC-derived id rather than the payment hash. The plugin
+therefore keeps `issued-invoices.json` — hash, creation and expiry times,
+amount, and the node's payment id once seen — in its wallet directory. It is
+written durably before an invoice is returned (write to a staging file, sync,
+rename, sync the directory), so the plugin can report an unpaid invoice as
+pending, mark it failed one minute after expiry (long enough for a
+just-in-time payment to be recorded), and find the incoming payment by hash —
+directly by cached id, or by scanning the node's payment list. Entries are
+pruned 30 days after their invoice expires.
+
+## The event feed
+
+LDK Server delivers events best effort: nothing is replayed, events are
+dropped while no subscriber is connected, and a lagging subscriber skips
+events silently. So an event never decides an outcome. The feed translates
+events into wake-ups — "look up this payment hash now" or "the stream
+(re)connected, re-check all waits" — and waiters combine that with polling:
+every 30 seconds while the stream is connected (the backstop for missed
+events), every 2 seconds while it is down. Reconnects back off exponentially
+from 500 ms to 30 s.
+
+## Tests
+
+Tests never contact a real node or move money. The provider is tested against
+a scripted node (`src/provider_tests.rs`); the launch tests assert the binary
+refuses to run without host context and refuses missing arguments before
+contacting anything; and the installed-process test installs the real
+executable through mesh's plugin installer and completes the handshake
+without opening a wallet.

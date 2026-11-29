@@ -1,0 +1,61 @@
+---
+title: Status and limits
+description: What is proven, what is not, and what commonly goes wrong.
+---
+
+# Status and limits
+
+**This wallet is work in progress.** Treat the honest list below as part of
+the contract.
+
+## What is unproven
+
+- **No live validation.** The wallet has not yet been run against a live LDK
+  Server on regtest. The logic is exercised by scripted-node provider tests
+  and an installer handshake test only.
+- **Unstable upstream.** `ldk-server` itself warns that its API is not yet
+  stable. This wallet pins `ldk-server-client` by git revision
+  (`08316de8795a759eee08dc3873d32f980fbd0fe0`), and the mesh-llm SDK crates
+  (`mesh-llm-plugin`, `mesh-llm-wallet`) are likewise pinned
+  (`60697c61755b7280c22d3ab9d9bcf5b663e8ae3b`) until they are published. The
+  pins live in
+  [`Cargo.toml`](https://github.com/Mesh-LLM/ldk-server-wallet-plugin/blob/main/Cargo.toml).
+- **No release yet.** Nothing has been published; install from a locally
+  built archive (see [getting started](/getting-started/)).
+- **Unsigned artifacts.** Release archives and their SHA-256 sidecars are
+  not notarized or Authenticode-signed.
+
+## What commonly goes wrong
+
+- **Clock skew.** Macaroons are bound to the request time, so mesh-llm and
+  LDK Server hosts whose clocks disagree by more than about a minute fail
+  authorization.
+- **Over- or under-scoped macaroons.** The wallet needs node info, channel
+  listing, BOLT11 receive and send, payment reads, and event reads. Anything
+  less fails at the corresponding call; anything more is spending authority
+  you do not need — keep the file at mode `0600`.
+- **A scheme in `--server`.** `https://host:port` is rejected; the parser
+  wants `host:port`.
+- **Two wallets installed.** Installing this plugin does not make it the
+  wallet. Set `[payments] wallet = "ldk-server-wallet"` and restart
+  mesh-llm.
+- **Missed events.** LDK Server events are best effort. A settlement can be
+  noticed late; the 30-second backstop poll (2 seconds while the stream is
+  down) covers it, and every reconnect re-checks all waits.
+- **Uncertain sends.** A timeout past `--pay-timeout-secs` leaves the
+  outcome genuinely unknown until the payment is reconciled by hash. This is
+  by design: the plugin never blindly retries.
+- **Cross-network invoices.** Nothing checks an invoice's network; paying one
+  for another network normally fails for want of a route, with your fee cap
+  still enforced.
+- **A corrupt `issued-invoices.json`.** The wallet refuses to open rather
+  than silently forgetting issued invoices.
+
+## Policies worth knowing
+
+Installation and funding never imply spending authorization. Keep existing
+wallet data outside the plugin installation directory, and enable only one
+wallet provider — merely copying an executable beside an app is not plugin
+registration. The exact defaults for every option are on the
+[configuration](/configuration/) page; the guarantees the plugin makes about
+fees, idempotency, and uncertainty are on [how it works](/architecture/).
