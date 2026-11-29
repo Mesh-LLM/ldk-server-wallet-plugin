@@ -1,0 +1,76 @@
+---
+title: Releasing
+description: Build and publish native archives for six platforms with the Release wallet workflow.
+---
+
+# Releasing
+
+No release has been published yet. When one is ready, the **Release wallet**
+workflow (`.github/workflows/release.yml`) runs the full Rust checks and test
+suite, builds natively on six GitHub-hosted runners, packages the installer
+archive, verifies its checksum/metadata/executable, and uploads artifacts.
+PRs build but cannot publish; publication requires an explicit workflow
+dispatch, and no tests provision wallets, contact live wallet services, or
+move money.
+
+## Local checks
+
+```sh
+just check
+just test
+just package
+just verify-package <native-target-triple>
+just clean
+```
+
+`just check` runs formatting, `cargo check` and Clippy with warnings denied;
+`just package` builds in release mode and packages the **native host
+platform only** via `scripts/package.py`. For a manual native build you need
+Rust 1.97.0 (with rustfmt/clippy), Python 3.11+, `just` 1.58.0, and the
+platform C/C++ toolchain. Use a native machine per target: this packager
+intentionally does not guess cross-build targets.
+
+## Build without publishing
+
+```sh
+gh workflow run release.yml --repo Mesh-LLM/ldk-server-wallet --ref <reviewed-ref> -f publish=false
+```
+
+## Targets
+
+| Target | Runner | Archive |
+| --- | --- | --- |
+| `aarch64-apple-darwin` | `macos-15` | `.tar.gz` |
+| `x86_64-apple-darwin` | `macos-15-intel` | `.tar.gz` |
+| `x86_64-unknown-linux-gnu` | `ubuntu-22.04` | `.tar.gz` |
+| `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | `.tar.gz` |
+| `x86_64-pc-windows-msvc` | `windows-2022` | `.zip` |
+| `aarch64-pc-windows-msvc` | `windows-11-arm` | `.zip` |
+
+Archives are named
+`ldk-server-wallet-v<version>-<target>.tar.gz` (or `.zip` on Windows) and
+contain `ldk-server-wallet/plugin.toml` and the native executable, with a
+SHA-256 sidecar per file. Collecting all archives in `dist/` lets
+`python3 scripts/release.py` perform the same all-platform verification and
+publication locally (requires `gh` auth). Artifacts are not notarized or
+Authenticode-signed.
+
+## Publish a release
+
+Before releasing, keep `Cargo.toml`, the `Cargo.lock` package version and
+`plugin.toml` synchronized, and update `RELEASE_NOTES.md`; the version
+determines the `v<version>` tag. Then dispatch with publish enabled:
+
+```sh
+gh workflow run release.yml --repo Mesh-LLM/ldk-server-wallet --ref <reviewed-ref> -f publish=true
+```
+
+The publish job waits for all six builds, verifies all twelve files, creates
+a draft with assets, then makes it public. Existing releases are never
+overwritten — increment the version instead. If upload or publication fails,
+inspect the private draft, then delete that draft and its tag explicitly
+before retrying; do not delete or mutate a published release to rerun it.
+
+Do not dispatch unreviewed code with `publish=true`: the final job holds
+release-write permission. Workflow dispatch becomes available in the UI once
+the workflow is on the default branch, and can then target a reviewed branch.

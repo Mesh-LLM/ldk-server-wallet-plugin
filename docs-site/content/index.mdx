@@ -1,0 +1,89 @@
+---
+title: Mesh LDK Server wallet plugin
+description: A mesh-llm lightning wallet backed by an LDK Server node — work in progress.
+---
+
+# Introducing the LDK Server wallet plugin
+
+The `ldk-server-wallet` plugin is a
+[mesh-llm](https://github.com/Mesh-LLM/mesh-llm) wallet backed by an
+[LDK Server](https://github.com/lightningdevkit/ldk-server) node. It is an
+**external plugin**: a standalone executable that serves the `wallet.v1`
+capability to the Mesh host, translating the generic wallet API into gRPC
+calls against your node. Mesh keeps the ledger, budgets, and recovery; the
+node keeps the lightning state. The repository also ships a reusable library,
+`mesh-wallet-ldk-server`, with the binary as a thin launcher.
+
+> **Work in progress.** This wallet has not yet been run against a live LDK
+> Server on regtest, LDK Server itself warns that its API is not yet stable,
+> and no release has been published. [Status and limits](/status/) states
+> plainly what is implemented and what is unproven.
+
+## Why use it
+
+Use this wallet to point mesh-llm at a real lightning node instead of an
+embedded or software-only backend. Three properties drive its design:
+
+- **Fees are enforced.** Every payment passes the host's fee headroom to LDK
+  as `max_total_routing_fee_msat`, which LDK enforces across all retries; a
+  route that would exceed it is refused before anything is sent.
+- **Uncertainty is preserved.** The plugin distinguishes "not submitted"
+  (refused before any HTLC was sent) from "uncertain" (the request may have
+  gone through), and reconciles uncertain sends by payment hash. It never
+  blindly retries a send.
+- **It stays out of the host.** No host ledger or budget policy lives here,
+  and payment operations are not exposed as MCP tools — the plugin serves
+  `wallet.v1` and nothing else.
+
+It lives outside the mesh-llm host because `ldk-server-client` is not
+published to crates.io (it is pinned by git revision) and brings its own
+HTTP/TLS stack.
+
+## The shortest working example
+
+With a running LDK Server, build the native archive and install it:
+
+```sh
+just package
+mesh-llm plugins install --name ldk-server-wallet --version 0.1.0 \
+  --archive dist/ldk-server-wallet-v0.1.0-<target>.tar.gz
+```
+
+Then point mesh-llm at it in its `config.toml` and make it the wallet:
+
+```toml
+[[plugin]]
+name = "ldk-server-wallet"
+args = [
+  "--server", "127.0.0.1:3536",
+  "--cert-file", "/home/me/.ldk-server/tls.crt",
+  "--macaroon-file", "/home/me/.mesh-llm/ldk-server.macaroon",
+]
+
+[payments]
+wallet = "ldk-server-wallet"
+```
+
+Restart mesh-llm. The host launches the executable, opens the wallet by
+calling the node's `get_node_info`, and takes payments from there. Use a
+mesh-llm build with payments enabled; the full walkthrough, including minting
+the macaroon, is in [getting started](/getting-started/).
+
+## What the plugin does internally
+
+At startup the host launches the binary and the plugin declares the
+`wallet.v1` capability. On wallet open it reads the certificate and macaroon
+files, connects to the node's gRPC endpoint, and derives the wallet identity
+from the node's id and network. While running it keeps a durable index of the
+invoices it issued (LDK Server records an invoice only once money arrives),
+follows the node's best-effort event stream to wake settlement waits, and
+classifies every failure as *not submitted* or *uncertain* before it reports
+anything. [How it works](/architecture/) walks the source.
+
+## Learn
+
+- [Build and install](/getting-started/)
+- [Configure the plugin](/configuration/)
+- [How it works](/architecture/)
+- [Status and limits](/status/)
+- [Release the wallet](/releasing/)
